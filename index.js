@@ -6,7 +6,10 @@ const {
   Client,
   GatewayIntentBits,
   PermissionsBitField,
-  ChannelType
+  ChannelType,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle
 } = require('discord.js');
 
 const client = new Client({
@@ -19,75 +22,52 @@ const client = new Client({
   ]
 });
 
-const prefix = '.';
-const dataFile = './elite-data.json';
+const PREFIX = '.';
+const DATA_FILE = './elite-data.json';
 
 let data = {};
 
-if (fs.existsSync(dataFile)) {
-  try {
-    data = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
-  } catch {
-    data = {};
+try {
+  if (fs.existsSync(DATA_FILE)) {
+    data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
   }
+} catch (error) {
+  console.error('Data loading error:', error);
 }
 
 function saveData() {
-  fs.writeFileSync(dataFile, JSON.stringify(data, null, 2));
+  fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
 }
 
 function guildData(id) {
-  if (!data[id]) {
-    data[id] = {
-      categoryId: null,
-      joinChannelId: null,
-      tempChannels: {},
-      blacklist: [],
-      whitelist: [],
-      stats: {}
-    };
-  }
+  if (!data[id]) data[id] = {};
 
   const gd = data[id];
 
+  gd.categoryId ||= null;
+  gd.joinChannelId ||= null;
   gd.tempChannels ||= {};
   gd.blacklist ||= [];
   gd.whitelist ||= [];
-  gd.stats ||= {};
+  gd.aliases ||= {};
 
-  // Migrate old channel ownership data.
-  for (const [channelId, value] of Object.entries(gd.tempChannels)) {
-    if (typeof value === 'string') {
-      gd.tempChannels[channelId] = {
-        ownerId: value,
-        creatorId: value
+  for (const [id, room] of Object.entries(gd.tempChannels)) {
+    if (typeof room === 'string') {
+      gd.tempChannels[id] = {
+        ownerId: room,
+        creatorId: room,
+        panelMessageId: null,
+        previousPosition: null
       };
+    } else {
+      room.ownerId ||= room.creatorId;
+      room.creatorId ||= room.ownerId;
+      room.panelMessageId ||= null;
+      room.previousPosition ??= null;
     }
   }
 
   return gd;
-}
-
-function getOwnerId(gd, channelId) {
-  return gd.tempChannels[channelId]?.ownerId || null;
-}
-
-function getCreatorId(gd, channelId) {
-  return gd.tempChannels[channelId]?.creatorId || null;
-}
-
-function hasPermission(member, permission) {
-  return member.permissions.has(permission);
-}
-
-function getOwnedChannel(message) {
-  const gd = guildData(message.guild.id);
-  const channel = message.member.voice.channel;
-
-  if (!channel || !gd.tempChannels[channel.id]) return null;
-  if (getOwnerId(gd, channel.id) !== message.author.id) return null;
-
-  return channel;
 }
 
 function isAdmin(member) {
@@ -96,119 +76,326 @@ function isAdmin(member) {
   );
 }
 
-function mention(message) {
+function canManage(member) {
+  return member.permissions.has(
+    PermissionsBitField.Flags.ManageChannels
+  );
+}
+
+function getRoom(message) {
+  const channel = message.member.voice.channel;
+  const gd = guildData(message.guild.id);
+
+  if (!channel || !gd.tempChannels[channel.id]) return null;
+  return channel;
+}
+
+function getOwner(gd, id) {
+  return gd.tempChannels[id]?.ownerId || null;
+}
+
+function getCreator(gd, id) {
+  return gd.tempChannels[id]?.creatorId || null;
+}
+
+function userMention(message) {
   return message.mentions.users.first();
 }
 
-async function getMember(guild, user) {
+async function fetchMember(guild, user) {
   if (!user) return null;
   return guild.members.fetch(user.id).catch(() => null);
 }
 
+const builtInAliases = {
+  show: 'unhide',
+  open: 'unlock',
+  unlok: 'unlock',
+  promote: 'transfer',
+  trans: 'transfer',
+  tr: 'transfer',
+  vtop: 'top',
+  info: 'vcinfo',
+  vinfo: 'vcinfo',
+  voiceinfo: 'vcinfo',
+  chatlock: 'tlock',
+  textlock: 'tlock',
+  lockchat: 'tlock',
+  chatunlock: 'tunlock',
+  textunlock: 'tunlock',
+  unlockchat: 'tunlock',
+  textmute: 'tmute',
+  textunmute: 'tunmute',
+  bl: 'blacklist',
+  wl: 'whitelist',
+  sub: 'vip'
+};
+
+const validCommands = [
+  'setup', 'help', 'commands', 'panel', 'alias',
+  'lock', 'unlock', 'hide', 'unhide',
+  'transfer', 'reclaim', 'top', 'bottom',
+  'vcinfo', 'tlock', 'tunlock', 'tmute', 'tunmute',
+  'add', 'remove', 'limit', 'name', 'bitrate', 'claim',
+  'permit', 'unpermit', 'reject', 'unreject',
+  'blacklist', 'unblacklist', 'whitelist', 'unwhitelist',
+  'kick', 'ban', 'timeout', 'clear',
+  'vip', 'wrapped', 'task'
+];
+
+function resolveCommand(gd, command) {
+  return gd.aliases[command] || builtInAliases[command] || command;
+}
+
 function helpText() {
   return [
-    '**👑 ELITE BOT — COMMANDS**',
+    '**👑 ELITE BOT V3 — COMMANDS**',
     '',
-    '**🎙️ Voice setup**',
-    '`.setup` — Create temporary voice system',
-    '`.help` — Show all commands',
-    '`.commands` — Show command list',
-    '`.vcinfo` — Voice room information',
+    '**🎙️ Voice System**',
+    '`.setup` — Create voice system',
+    '`.panel` — Open room panel',
+    '`.vcinfo` — Room information',
+    '`.claim` — Claim an unowned room',
     '',
-    '**🔐 Voice controls**',
-    '`.lock` / `.unlock` — Lock or unlock room',
-    '`.hide` / `.unhide` — Hide or show room',
-    '`.top` / `.bottom` — Move room position',
-    '`.transfer @user` — Transfer ownership',
-    '`.reclaim` — Original creator gets ownership back',
-    '`.claim` — Claim an unowned temporary room',
-    '`.name NewName` — Rename room',
-    '`.limit 5` — Set member limit (0 = unlimited)',
-    '`.bitrate 64000` — Set voice bitrate',
+    '**🔐 Room Controls**',
+    '`.lock` / `.unlock`',
+    '`.hide` / `.unhide`',
+    '`.top` / `.bottom`',
+    '`.transfer @user` / `.reclaim`',
+    '`.name New Name`',
+    '`.limit 5` (0 = unlimited)',
+    '`.bitrate 64000`',
     '',
-    '**👥 Member controls**',
-    '`.add @user` — Allow member in your room',
-    '`.remove @user` — Remove member from your room',
-    '`.permit @user` — Allow access to voice channels',
-    '`.unpermit @user` — Remove voice permission override',
-    '`.reject @user` — Block voice access',
-    '`.unreject @user` — Remove voice block',
+    '**👥 Members**',
+    '`.add @user` / `.remove @user`',
+    '`.permit @user` / `.unpermit @user`',
+    '`.reject @user` / `.unreject @user`',
     '',
-    '**💬 Text controls**',
-    '`.tlock` / `.tunlock` — Lock or unlock voice chat',
-    '`.tmute @user` / `.tunmute @user` — Text mute controls',
+    '**💬 Text Controls**',
+    '`.tlock` / `.tunlock`',
+    '`.tmute @user` / `.tunmute @user`',
     '',
     '**🛡️ Lists**',
     '`.blacklist @user` / `.unblacklist @user`',
     '`.whitelist @user` / `.unwhitelist @user`',
     '',
+    '**⚙️ Aliases**',
+    '`.alias reject tfo`',
+    '`.alias list`',
+    '`.alias remove tfo`',
+    '',
     '**⚖️ Moderation**',
-    '`.kick @user` — Kick member',
-    '`.ban @user` — Ban member',
-    '`.timeout @user 10m` — Timeout member',
-    '`.clear 10` — Delete messages',
+    '`.kick @user` `.ban @user`',
+    '`.timeout @user 10m`',
+    '`.clear 10`',
     '',
-    '**ℹ️ Information**',
-    '`.vip` — VIP information',
-    '`.wrapped` — Activity recap status',
-    '`.task` — Task information',
-    '`.resetdata` — Reset bot data (Admin only)',
-    '',
-    '**Prefix:** `.`'
+    '**ℹ️ Other**',
+    '`.vip` `.wrapped` `.task`'
   ].join('\n');
 }
 
+function panelRows() {
+  return [
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId('elite_lock')
+        .setLabel('Lock')
+        .setEmoji('🔒')
+        .setStyle(ButtonStyle.Danger),
+      new ButtonBuilder()
+        .setCustomId('elite_unlock')
+        .setLabel('Unlock')
+        .setEmoji('🔓')
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId('elite_hide')
+        .setLabel('Hide')
+        .setEmoji('🙈')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId('elite_unhide')
+        .setLabel('Unhide')
+        .setEmoji('👁️')
+        .setStyle(ButtonStyle.Primary)
+    ),
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId('elite_info')
+        .setLabel('Room Info')
+        .setEmoji('📊')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId('elite_top')
+        .setLabel('Top')
+        .setEmoji('⬆️')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId('elite_bottom')
+        .setLabel('Bottom')
+        .setEmoji('⬇️')
+        .setStyle(ButtonStyle.Secondary)
+    )
+  ];
+}
+
+async function sendPanel(channel, ownerId, gd) {
+  const room = gd.tempChannels[channel.id];
+  if (!room) return;
+
+  const panel = await channel.send({
+    content:
+      '👑 **ELITE TEMPORARY ROOM PANEL**\n' +
+      `Room owner: <@${ownerId}>\n` +
+      'Use the buttons below to control your room.',
+    components: panelRows()
+  });
+
+  room.panelMessageId = panel.id;
+  saveData();
+}
+
+async function getOwnedRoom(message, allowCreator = false) {
+  const gd = guildData(message.guild.id);
+  const channel = getRoom(message);
+
+  if (!channel) {
+    await message.reply('❌ Join your temporary voice room first.');
+    return null;
+  }
+
+  const owner = getOwner(gd, channel.id);
+  const creator = getCreator(gd, channel.id);
+
+  if (owner !== message.author.id) {
+    if (!(allowCreator && creator === message.author.id)) {
+      await message.reply('❌ You are not the owner of this room.');
+      return null;
+    }
+  }
+
+  return channel;
+}
+
+async function applyRoomAction(interaction, action) {
+  const gd = guildData(interaction.guild.id);
+  const channel = interaction.channel;
+
+  if (!gd.tempChannels[channel.id]) {
+    return interaction.reply({
+      content: '❌ This is not an ELITE temporary room.',
+      ephemeral: true
+    });
+  }
+
+  if (getOwner(gd, channel.id) !== interaction.user.id) {
+    return interaction.reply({
+      content: '❌ Only this room owner can use its panel.',
+      ephemeral: true
+    });
+  }
+
+  if (action === 'lock') {
+    await channel.permissionOverwrites.edit(interaction.guild.id, {
+      Connect: false
+    });
+  }
+
+  if (action === 'unlock') {
+    await channel.permissionOverwrites.edit(interaction.guild.id, {
+      Connect: null
+    });
+  }
+
+  if (action === 'hide') {
+    await channel.permissionOverwrites.edit(interaction.guild.id, {
+      ViewChannel: false
+    });
+    await channel.permissionOverwrites.edit(interaction.user.id, {
+      ViewChannel: true,
+      Connect: true
+    });
+  }
+
+  if (action === 'unhide') {
+    await channel.permissionOverwrites.edit(interaction.guild.id, {
+      ViewChannel: null
+    });
+  }
+
+  if (action === 'top' || action === 'bottom') {
+    const siblings = interaction.guild.channels.cache
+      .filter(c =>
+        c.parentId === channel.parentId &&
+        c.type === ChannelType.GuildVoice
+      )
+      .sort((a, b) => a.position - b.position);
+
+    const target = action === 'top'
+      ? siblings.first()
+      : siblings.last();
+
+    if (target) await channel.setPosition(target.position);
+  }
+
+  if (action === 'info') {
+    return interaction.reply({
+      content:
+        `**🎙️ ${channel.name}**\n` +
+        `Owner: <@${getOwner(gd, channel.id)}>\n` +
+        `Members: ${channel.members.size}\n` +
+        `Limit: ${channel.userLimit || 'Unlimited'}\n` +
+        `Bitrate: ${channel.bitrate}`,
+      ephemeral: true
+    });
+  }
+
+  return interaction.reply({
+    content: `✅ ${action} completed.`,
+    ephemeral: true
+  });
+}
+
 client.once('ready', () => {
-  console.log(`ELITE-BOT online as ${client.user.tag}`);
+  console.log(`ELITE BOT V3 online as ${client.user.tag}`);
 });
+
+// PANEL BUTTONS
+
+client.on('interactionCreate', async interaction => {
+  if (!interaction.isButton()) return;
+
+  if (!interaction.customId.startsWith('elite_')) return;
+
+  try {
+    const action = interaction.customId.replace('elite_', '');
+    await applyRoomAction(interaction, action);
+  } catch (error) {
+    console.error('Panel error:', error);
+
+    const response = {
+      content: `❌ Panel error: ${error.message}`,
+      ephemeral: true
+    };
+
+    if (interaction.replied || interaction.deferred) {
+      await interaction.followUp(response).catch(() => {});
+    } else {
+      await interaction.reply(response).catch(() => {});
+    }
+  }
+});
+
+// COMMANDS
 
 client.on('messageCreate', async message => {
   if (message.author.bot || !message.guild) return;
-  if (!message.content.startsWith(prefix)) return;
+  if (!message.content.startsWith(PREFIX)) return;
 
-  const args = message.content.slice(prefix.length).trim().split(/\s+/);
-  const command = (args.shift() || '').toLowerCase();
+  const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
+  const originalCommand = (args.shift() || '').toLowerCase();
 
-  const aliases = {
-    show: 'unhide',
-    showchannel: 'unhide',
-    open: 'unlock',
-    unsed: 'unlock',
-    '7el': 'unlock',
-    unlok: 'unlock',
-    promote: 'transfer',
-    trans: 'transfer',
-    tr: 'transfer',
-    'owner-set': 'transfer',
-    event: 'top',
-    vtop: 'top',
-    info: 'vcinfo',
-    vinfo: 'vcinfo',
-    voiceinfo: 'vcinfo',
-    vstats: 'vcinfo',
-    clock: 'tlock',
-    chatlock: 'tlock',
-    textlock: 'tlock',
-    lockchat: 'tlock',
-    cunlock: 'tunlock',
-    chatunlock: 'tunlock',
-    textunlock: 'tunlock',
-    unlockchat: 'tunlock',
-    textmute: 'tmute',
-    textemute: 'tmute',
-    textunmute: 'tunmute',
-    texteunmute: 'tunmute',
-    addman: 'add',
-    addmember: 'add',
-    removeman: 'remove',
-    removemember: 'remove',
-    unbanvoice: 'unreject',
-    allow: 'permit',
-    deny: 'reject'
-  };
-
-  const cmd = aliases[command] || command;
   const gd = guildData(message.guild.id);
+  const cmd = resolveCommand(gd, originalCommand);
 
   try {
     // HELP
@@ -217,66 +404,86 @@ client.on('messageCreate', async message => {
       return message.reply(helpText());
     }
 
-    if (cmd === 'vip') {
-      return message.reply(
-        '**👑 ELITE VIP**\n' +
-        'ELITE BOT basic features are free.\n' +
-        'There are no paid subscriptions configured.'
-      );
-    }
+    // ALIAS SYSTEM
 
-    if (cmd === 'task') {
-      return message.reply(
-        '📋 Task system is not configured yet.'
-      );
-    }
+    if (cmd === 'alias') {
+      const action = (args[0] || '').toLowerCase();
 
-    if (cmd === 'wrapped') {
-      return message.reply(
-        '📊 Activity recap is not available yet. ' +
-        'Statistics collection must be added first.'
-      );
-    }
+      if (action === 'list') {
+        const entries = Object.entries(gd.aliases);
 
-    // RESET DATA
+        if (!entries.length) {
+          return message.reply('No custom aliases configured.');
+        }
 
-    if (cmd === 'resetdata') {
-      if (!isAdmin(message.member)) {
-        return message.reply('❌ Administrator permission required.');
+        return message.reply(
+          '**Your aliases:**\n' +
+          entries.map(([a, c]) => `\`${a}\` → \`${c}\``).join('\n')
+        );
       }
 
-      return message.reply(
-        '⚠️ This will reset saved bot data for this server. ' +
-        'It may disconnect existing temporary room ownership. ' +
-        'Type `.confirmreset` to confirm.'
-      );
-    }
+      if (action === 'remove') {
+        const name = (args[1] || '').toLowerCase();
 
-    if (cmd === 'confirmreset') {
-      if (!isAdmin(message.member)) {
-        return message.reply('❌ Administrator permission required.');
+        if (!name || !gd.aliases[name]) {
+          return message.reply('Use: `.alias remove aliasName`');
+        }
+
+        delete gd.aliases[name];
+        saveData();
+
+        return message.reply(`✅ Alias \`${name}\` removed.`);
       }
 
-      data[message.guild.id] = {
-        categoryId: null,
-        joinChannelId: null,
-        tempChannels: {},
-        blacklist: [],
-        whitelist: [],
-        stats: {}
-      };
+      const aliasName = (args[0] || '').toLowerCase();
+      const target = (args[1] || '').toLowerCase();
 
+      if (!aliasName || !target) {
+        return message.reply(
+          'Use: `.alias reject tfo`\n' +
+          'List: `.alias list`\n' +
+          'Remove: `.alias remove tfo`'
+        );
+      }
+
+      if (!validCommands.includes(target)) {
+        return message.reply('❌ Unknown target command.');
+      }
+
+      if (
+        validCommands.includes(aliasName) ||
+        builtInAliases[aliasName] ||
+        gd.aliases[aliasName]
+      ) {
+        return message.reply('❌ This alias name is already reserved.');
+      }
+
+      if (!/^[a-z0-9_-]{2,20}$/.test(aliasName)) {
+        return message.reply('❌ Alias must be 2-20 letters or numbers.');
+      }
+
+      gd.aliases[aliasName] = target;
       saveData();
-      return message.reply('✅ Server bot data reset.');
+
+      return message.reply(
+        `✅ Alias created: \`.${aliasName}\` now runs \`.${target}\`.`
+      );
+    }
+
+    // PANEL
+
+    if (cmd === 'panel') {
+      const channel = await getOwnedRoom(message);
+      if (!channel) return;
+
+      await sendPanel(channel, message.author.id, gd);
+      return message.reply('✅ Panel sent inside your voice room chat.');
     }
 
     // SETUP
 
     if (cmd === 'setup') {
-      if (!hasPermission(
-        message.member,
-        PermissionsBitField.Flags.ManageChannels
-      )) {
+      if (!canManage(message.member)) {
         return message.reply('❌ Manage Channels permission required.');
       }
 
@@ -292,45 +499,56 @@ client.on('messageCreate', async message => {
         type: ChannelType.GuildCategory
       });
 
-      const joinChannel = await message.guild.channels.create({
+      const join = await message.guild.channels.create({
         name: '➕ Join To Create',
         type: ChannelType.GuildVoice,
         parent: category.id
       });
 
       gd.categoryId = category.id;
-      gd.joinChannelId = joinChannel.id;
+      gd.joinChannelId = join.id;
       saveData();
 
+      return message.reply('✅ ELITE voice setup created.');
+    }
+
+    // VIP / INFO
+
+    if (cmd === 'vip') {
       return message.reply(
-        `✅ Setup complete!\nCategory: ${category.name}\n` +
-        `Join channel: ${joinChannel.name}`
+        '👑 ELITE BOT features are free. No paid subscription is configured.'
       );
     }
 
-    // GLOBAL VOICE ACCESS
+    if (cmd === 'task') {
+      return message.reply('📋 Task system is not configured yet.');
+    }
 
-    if ([
-      'permit', 'reject', 'unpermit', 'unreject'
-    ].includes(cmd)) {
-      if (!hasPermission(
-        message.member,
-        PermissionsBitField.Flags.ManageChannels
-      )) {
+    if (cmd === 'wrapped') {
+      return message.reply(
+        '📊 Wrapped statistics are not available yet. ' +
+        'Historical activity was not collected.'
+      );
+    }
+
+    // GLOBAL PERMISSIONS
+
+    if (['permit', 'unpermit', 'reject', 'unreject'].includes(cmd)) {
+      if (!canManage(message.member)) {
         return message.reply('❌ Manage Channels permission required.');
       }
 
-      const user = mention(message);
+      const user = userMention(message);
       if (!user) return message.reply(`Use: .${cmd} @user`);
 
-      const member = await getMember(message.guild, user);
+      const member = await fetchMember(message.guild, user);
       if (!member) return message.reply('❌ Member not found.');
-
-      const allow = cmd === 'permit' || cmd === 'unreject';
-      const reset = cmd === 'unpermit' || cmd === 'unreject';
 
       let success = 0;
       let failed = 0;
+
+      const allow = cmd === 'permit' || cmd === 'unreject';
+      const reset = cmd === 'unpermit' || cmd === 'unreject';
 
       const channels = message.guild.channels.cache.filter(
         c => c.type === ChannelType.GuildVoice
@@ -349,7 +567,7 @@ client.on('messageCreate', async message => {
           success++;
         } catch (error) {
           failed++;
-          console.error(`Voice overwrite failed in ${channel.id}:`, error.message);
+          console.error('Permission error:', channel.id, error.message);
         }
       }
 
@@ -363,7 +581,7 @@ client.on('messageCreate', async message => {
         if (!gd.blacklist.includes(user.id)) gd.blacklist.push(user.id);
 
         if (member.voice.channel) {
-          await member.voice.disconnect('Rejected by ELITE-BOT').catch(() => {});
+          await member.voice.disconnect().catch(() => {});
         }
       }
 
@@ -378,7 +596,7 @@ client.on('messageCreate', async message => {
       saveData();
 
       return message.reply(
-        `✅ ${cmd} completed for ${user.tag}.\n` +
+        `✅ ${cmd} completed.\n` +
         `Channels updated: ${success}\nFailed: ${failed}`
       );
     }
@@ -396,20 +614,20 @@ client.on('messageCreate', async message => {
         return message.reply('❌ Manage Server permission required.');
       }
 
-      const user = mention(message);
+      const user = userMention(message);
       if (!user) return message.reply(`Use: .${cmd} @user`);
 
-      const addBlacklist = cmd === 'blacklist';
-      const addWhitelist = cmd === 'whitelist';
+      const black = cmd.includes('blacklist');
+      const adding = !cmd.startsWith('un');
 
-      if (addBlacklist || addWhitelist) {
-        const list = addBlacklist ? gd.blacklist : gd.whitelist;
-        const other = addBlacklist ? gd.whitelist : gd.blacklist;
+      const list = black ? gd.blacklist : gd.whitelist;
+      const other = black ? gd.whitelist : gd.blacklist;
 
-        other.splice(other.indexOf(user.id), other.includes(user.id) ? 1 : 0);
+      if (adding) {
         if (!list.includes(user.id)) list.push(user.id);
+        const index = other.indexOf(user.id);
+        if (index !== -1) other.splice(index, 1);
       } else {
-        const list = cmd === 'unblacklist' ? gd.blacklist : gd.whitelist;
         const index = list.indexOf(user.id);
         if (index !== -1) list.splice(index, 1);
       }
@@ -424,38 +642,38 @@ client.on('messageCreate', async message => {
       if (!hasPermission(
         message.member,
         PermissionsBitField.Flags.KickMembers
-      )) return message.reply('❌ You do not have permission.');
+      )) return message.reply('❌ Kick Members permission required.');
 
-      const user = mention(message);
+      const user = userMention(message);
       if (!user) return message.reply('Use: .kick @user');
 
-      const member = await getMember(message.guild, user);
+      const member = await fetchMember(message.guild, user);
       if (!member) return message.reply('❌ Member not found.');
 
-      await member.kick('Kicked by ELITE-BOT');
-      return message.reply(`✅ ${user.tag} was kicked.`);
+      await member.kick('Kicked by ELITE BOT');
+      return message.reply(`✅ ${user.tag} kicked.`);
     }
 
     if (cmd === 'ban') {
       if (!hasPermission(
         message.member,
         PermissionsBitField.Flags.BanMembers
-      )) return message.reply('❌ You do not have permission.');
+      )) return message.reply('❌ Ban Members permission required.');
 
-      const user = mention(message);
+      const user = userMention(message);
       if (!user) return message.reply('Use: .ban @user');
 
       await message.guild.members.ban(user.id);
-      return message.reply(`✅ ${user.tag} was banned.`);
+      return message.reply(`✅ ${user.tag} banned.`);
     }
 
     if (cmd === 'timeout') {
       if (!hasPermission(
         message.member,
         PermissionsBitField.Flags.ModerateMembers
-      )) return message.reply('❌ You do not have permission.');
+      )) return message.reply('❌ Moderate Members permission required.');
 
-      const user = mention(message);
+      const user = userMention(message);
       const duration = args[1];
 
       if (!user || !duration) {
@@ -465,24 +683,22 @@ client.on('messageCreate', async message => {
       const match = duration.match(/^(\d+)(m|h|d)$/i);
       if (!match) return message.reply('Use m, h or d.');
 
-      const amount = Number(match[1]);
-      const unit = match[2].toLowerCase();
       const multiplier = {
         m: 60000,
         h: 3600000,
         d: 86400000
       };
 
-      const milliseconds = amount * multiplier[unit];
+      const time = Number(match[1]) * multiplier[match[2].toLowerCase()];
 
-      if (milliseconds < 60000 || milliseconds > 28 * 86400000) {
-        return message.reply('Duration must be between 1 minute and 28 days.');
+      if (time < 60000 || time > 28 * 86400000) {
+        return message.reply('Duration must be 1 minute to 28 days.');
       }
 
-      const member = await getMember(message.guild, user);
+      const member = await fetchMember(message.guild, user);
       if (!member) return message.reply('❌ Member not found.');
 
-      await member.timeout(milliseconds);
+      await member.timeout(time);
       return message.reply(`✅ ${user.tag} timed out for ${duration}.`);
     }
 
@@ -490,12 +706,12 @@ client.on('messageCreate', async message => {
       if (!hasPermission(
         message.member,
         PermissionsBitField.Flags.ManageMessages
-      )) return message.reply('❌ You do not have permission.');
+      )) return message.reply('❌ Manage Messages permission required.');
 
       const amount = Number(args[0]);
 
-      if (!Number.isInteger(amount) || amount < 1 || amount > 100) {
-        return message.reply('Use: .clear 10 (1-100)');
+      if (!Number.isInteger(amount) || amount < 1 || amount > 99) {
+        return message.reply('Use: .clear 10 (1-99)');
       }
 
       const deleted = await message.channel.bulkDelete(amount + 1, true);
@@ -505,227 +721,16 @@ client.on('messageCreate', async message => {
       );
     }
 
-    // OWNER VOICE COMMANDS
-
-    const ownerCommands = [
-      'lock', 'unlock', 'hide', 'unhide',
-      'transfer', 'reclaim', 'top', 'bottom',
-      'vcinfo', 'tlock', 'tunlock',
-      'tmute', 'tunmute', 'add', 'remove',
-      'limit', 'name', 'bitrate'
-    ];
-
-    if (ownerCommands.includes(cmd)) {
-      const channel = getOwnedChannel(message);
-
-      if (!channel) {
-        return message.reply(
-          '❌ You must be the owner of your temporary voice channel.'
-        );
-      }
-
-      if (cmd === 'lock') {
-        await channel.permissionOverwrites.edit(message.guild.id, {
-          Connect: false
-        });
-
-        await channel.permissionOverwrites.edit(message.author.id, {
-          Connect: true,
-          ViewChannel: true
-        });
-
-        return message.reply('🔒 Voice channel locked.');
-      }
-
-      if (cmd === 'unlock') {
-        await channel.permissionOverwrites.edit(message.guild.id, {
-          Connect: null
-        });
-        return message.reply('🔓 Voice channel unlocked.');
-      }
-
-      if (cmd === 'hide') {
-        await channel.permissionOverwrites.edit(message.guild.id, {
-          ViewChannel: false
-        });
-
-        await channel.permissionOverwrites.edit(message.author.id, {
-          ViewChannel: true,
-          Connect: true
-        });
-
-        return message.reply('🙈 Voice channel hidden.');
-      }
-
-      if (cmd === 'unhide') {
-        await channel.permissionOverwrites.edit(message.guild.id, {
-          ViewChannel: null
-        });
-        return message.reply('👁️ Voice channel visible.');
-      }
-
-      if (cmd === 'transfer') {
-        const user = mention(message);
-        if (!user) return message.reply('Use: .transfer @user');
-
-        const member = await getMember(message.guild, user);
-        if (!member) return message.reply('❌ Member not found.');
-        if (member.user.bot) return message.reply('❌ Bots cannot own channels.');
-
-        gd.tempChannels[channel.id].ownerId = user.id;
-        saveData();
-
-        return message.reply(`👑 Ownership transferred to ${user.tag}.`);
-      }
-
-      if (cmd === 'reclaim') {
-        const creatorId = getCreatorId(gd, channel.id);
-
-        if (creatorId !== message.author.id) {
-          return message.reply('❌ Only the original creator can reclaim this room.');
-        }
-
-        gd.tempChannels[channel.id].ownerId = message.author.id;
-        saveData();
-
-        return message.reply('👑 You reclaimed your original channel ownership.');
-      }
-
-      if (cmd === 'top') {
-        const siblings = message.guild.channels.cache
-          .filter(c => c.parentId === channel.parentId && c.type === ChannelType.GuildVoice)
-          .sort((a, b) => a.position - b.position);
-
-        const first = siblings.first();
-
-        await channel.setPosition(first ? first.position : 1);
-        return message.reply('✅ Channel moved near the top of its category.');
-      }
-
-      if (cmd === 'bottom') {
-        const siblings = message.guild.channels.cache
-          .filter(c => c.parentId === channel.parentId && c.type === ChannelType.GuildVoice)
-          .sort((a, b) => a.position - b.position);
-
-        const last = siblings.last();
-
-        await channel.setPosition(last ? last.position : channel.position);
-        return message.reply('✅ Channel moved near the bottom of its category.');
-      }
-
-      if (cmd === 'vcinfo') {
-        return message.reply(
-          '**🎙️ Voice Channel Info**\n' +
-          `Name: ${channel.name}\n` +
-          `Owner: <@${getOwnerId(gd, channel.id)}>\n` +
-          `Original creator: <@${getCreatorId(gd, channel.id)}>\n` +
-          `Members: ${channel.members.size}\n` +
-          `User limit: ${channel.userLimit || 'Unlimited'}\n` +
-          `Bitrate: ${channel.bitrate}\n` +
-          `ID: ${channel.id}`
-        );
-      }
-
-      if (cmd === 'tlock') {
-        await channel.permissionOverwrites.edit(message.guild.id, {
-          SendMessages: false
-        });
-        return message.reply('🔒 Voice chat locked.');
-      }
-
-      if (cmd === 'tunlock') {
-        await channel.permissionOverwrites.edit(message.guild.id, {
-          SendMessages: null
-        });
-        return message.reply('🔓 Voice chat unlocked.');
-      }
-
-      if (cmd === 'tmute' || cmd === 'tunmute') {
-        const user = mention(message);
-        if (!user) return message.reply(`Use: .${cmd} @user`);
-
-        await channel.permissionOverwrites.edit(user.id, {
-          SendMessages: cmd === 'tmute' ? false : null
-        });
-
-        return message.reply(
-          cmd === 'tmute'
-            ? `🔇 ${user.tag} cannot send messages in this voice chat.`
-            : `🔊 ${user.tag} can send messages again.`
-        );
-      }
-
-      if (cmd === 'add' || cmd === 'remove') {
-        const user = mention(message);
-        if (!user) return message.reply(`Use: .${cmd} @user`);
-
-        const member = await getMember(message.guild, user);
-        if (!member) return message.reply('❌ Member not found.');
-
-        await channel.permissionOverwrites.edit(user.id, {
-          ViewChannel: cmd === 'add',
-          Connect: cmd === 'add'
-        });
-
-        return message.reply(
-          cmd === 'add'
-            ? `✅ ${user.tag} can now join your room.`
-            : `🚫 ${user.tag} was removed from your room.`
-        );
-      }
-
-      if (cmd === 'limit') {
-        const limit = Number(args[0]);
-
-        if (!Number.isInteger(limit) || limit < 0 || limit > 99) {
-          return message.reply('Use: .limit 5 (0-99, 0 = unlimited)');
-        }
-
-        await channel.setUserLimit(limit);
-        return message.reply(`✅ Room user limit set to ${limit || 'unlimited'}.`);
-      }
-
-      if (cmd === 'name') {
-        const newName = args.join(' ').trim();
-
-        if (!newName || newName.length > 100) {
-          return message.reply('Use: .name New Room Name');
-        }
-
-        await channel.setName(newName);
-        return message.reply(`✅ Room renamed to ${newName}.`);
-      }
-
-      if (cmd === 'bitrate') {
-        const bitrate = Number(args[0]);
-
-        if (!Number.isInteger(bitrate)) {
-          return message.reply('Use: .bitrate 64000');
-        }
-
-        const maximum = message.guild.maximumBitrate;
-
-        if (bitrate < 8000 || bitrate > maximum) {
-          return message.reply(
-            `❌ Bitrate must be between 8000 and ${maximum}.`
-          );
-        }
-
-        await channel.setBitrate(bitrate);
-        return message.reply(`✅ Bitrate set to ${bitrate}.`);
-      }
-    }
-
-    // CLAIM AN UNOWNED TEMPORARY ROOM
+    // CLAIM
 
     if (cmd === 'claim') {
-      const channel = message.member.voice.channel;
+      const channel = getRoom(message);
 
-      if (!channel || !gd.tempChannels[channel.id]) {
-        return message.reply('❌ Join an ELITE temporary voice room first.');
+      if (!channel) {
+        return message.reply('❌ Join an ELITE temporary room first.');
       }
 
-      const currentOwner = getOwnerId(gd, channel.id);
+      const currentOwner = getOwner(gd, channel.id);
 
       if (currentOwner && channel.members.has(currentOwner)) {
         return message.reply('❌ This room already has an active owner.');
@@ -737,59 +742,233 @@ client.on('messageCreate', async message => {
       return message.reply('👑 You are now the room owner.');
     }
 
-    // UNKNOWN COMMAND
+    // ROOM COMMANDS
 
-    const known = [
-      'setup', 'help', 'commands', 'vip', 'task', 'wrapped',
-      'resetdata', 'confirmreset',
-      'permit', 'reject', 'unpermit', 'unreject',
-      'blacklist', 'unblacklist', 'whitelist', 'unwhitelist',
-      'kick', 'ban', 'timeout', 'clear',
-      ...ownerCommands,
-      'claim'
+    const roomCommands = [
+      'lock', 'unlock', 'hide', 'unhide',
+      'transfer', 'reclaim', 'top', 'bottom',
+      'vcinfo', 'tlock', 'tunlock', 'tmute', 'tunmute',
+      'add', 'remove', 'limit', 'name', 'bitrate'
     ];
 
-    if (!known.includes(cmd)) {
-      return message.reply('❓ Unknown command. Use `.help` to see commands.');
+    if (roomCommands.includes(cmd)) {
+      const channel = await getOwnedRoom(
+        message,
+        cmd === 'reclaim'
+      );
+
+      if (!channel) return;
+
+      if (cmd === 'lock') {
+        await channel.permissionOverwrites.edit(message.guild.id, {
+          Connect: false
+        });
+        return message.reply('🔒 Room locked.');
+      }
+
+      if (cmd === 'unlock') {
+        await channel.permissionOverwrites.edit(message.guild.id, {
+          Connect: null
+        });
+        return message.reply('🔓 Room unlocked.');
+      }
+
+      if (cmd === 'hide') {
+        await channel.permissionOverwrites.edit(message.guild.id, {
+          ViewChannel: false
+        });
+        await channel.permissionOverwrites.edit(message.author.id, {
+          ViewChannel: true,
+          Connect: true
+        });
+        return message.reply('🙈 Room hidden.');
+      }
+
+      if (cmd === 'unhide') {
+        await channel.permissionOverwrites.edit(message.guild.id, {
+          ViewChannel: null
+        });
+        return message.reply('👁️ Room visible.');
+      }
+
+      if (cmd === 'transfer') {
+        const user = userMention(message);
+        if (!user) return message.reply('Use: .transfer @user');
+
+        const member = await fetchMember(message.guild, user);
+        if (!member || member.user.bot) {
+          return message.reply('❌ Valid human member required.');
+        }
+
+        gd.tempChannels[channel.id].ownerId = user.id;
+        saveData();
+
+        return message.reply(`👑 Ownership transferred to ${user.tag}.`);
+      }
+
+      if (cmd === 'reclaim') {
+        if (getCreator(gd, channel.id) !== message.author.id) {
+          return message.reply('❌ Only the original creator can reclaim.');
+        }
+
+        gd.tempChannels[channel.id].ownerId = message.author.id;
+        saveData();
+
+        return message.reply('👑 Original ownership reclaimed.');
+      }
+
+      if (cmd === 'top' || cmd === 'bottom') {
+        const siblings = message.guild.channels.cache
+          .filter(c =>
+            c.parentId === channel.parentId &&
+            c.type === ChannelType.GuildVoice
+          )
+          .sort((a, b) => a.position - b.position);
+
+        const target = cmd === 'top'
+          ? siblings.first()
+          : siblings.last();
+
+        if (target) await channel.setPosition(target.position);
+
+        return message.reply(`✅ Room moved to ${cmd}.`);
+      }
+
+      if (cmd === 'vcinfo') {
+        return message.reply(
+          '**🎙️ ROOM INFORMATION**\n' +
+          `Name: ${channel.name}\n` +
+          `Owner: <@${getOwner(gd, channel.id)}>\n` +
+          `Creator: <@${getCreator(gd, channel.id)}>\n` +
+          `Members: ${channel.members.size}\n` +
+          `Limit: ${channel.userLimit || 'Unlimited'}\n` +
+          `Bitrate: ${channel.bitrate}`
+        );
+      }
+
+      if (cmd === 'tlock' || cmd === 'tunlock') {
+        await channel.permissionOverwrites.edit(message.guild.id, {
+          SendMessages: cmd === 'tlock' ? false : null
+        });
+
+        return message.reply(
+          cmd === 'tlock' ? '🔒 Room chat locked.' : '🔓 Room chat unlocked.'
+        );
+      }
+
+      if (cmd === 'tmute' || cmd === 'tunmute') {
+        const user = userMention(message);
+        if (!user) return message.reply(`Use: .${cmd} @user`);
+
+        await channel.permissionOverwrites.edit(user.id, {
+          SendMessages: cmd === 'tmute' ? false : null
+        });
+
+        return message.reply(`✅ ${cmd} completed for ${user.tag}.`);
+      }
+
+      if (cmd === 'add' || cmd === 'remove') {
+        const user = userMention(message);
+        if (!user) return message.reply(`Use: .${cmd} @user`);
+
+        const member = await fetchMember(message.guild, user);
+        if (!member) return message.reply('❌ Member not found.');
+
+        await channel.permissionOverwrites.edit(user.id, {
+          ViewChannel: cmd === 'add',
+          Connect: cmd === 'add'
+        });
+
+        return message.reply(
+          cmd === 'add'
+            ? `✅ ${user.tag} can join your room.`
+            : `🚫 ${user.tag} removed from your room.`
+        );
+      }
+
+      if (cmd === 'limit') {
+        const limit = Number(args[0]);
+
+        if (!Number.isInteger(limit) || limit < 0 || limit > 99) {
+          return message.reply('Use: .limit 5 (0-99)');
+        }
+
+        await channel.setUserLimit(limit);
+        return message.reply(`✅ Limit set to ${limit || 'unlimited'}.`);
+      }
+
+      if (cmd === 'name') {
+        const name = args.join(' ').trim();
+
+        if (!name || name.length > 100) {
+          return message.reply('Use: .name New Room Name');
+        }
+
+        await channel.setName(name);
+        return message.reply(`✅ Room renamed to ${name}.`);
+      }
+
+      if (cmd === 'bitrate') {
+        const bitrate = Number(args[0]);
+
+        if (!Number.isInteger(bitrate)) {
+          return message.reply('Use: .bitrate 64000');
+        }
+
+        if (
+          bitrate < 8000 ||
+          bitrate > message.guild.maximumBitrate
+        ) {
+          return message.reply(
+            `❌ Maximum bitrate is ${message.guild.maximumBitrate}.`
+          );
+        }
+
+        await channel.setBitrate(bitrate);
+        return message.reply(`✅ Bitrate set to ${bitrate}.`);
+      }
+    }
+
+    if (!validCommands.includes(cmd)) {
+      return message.reply('❓ Unknown command. Use `.help`.');
     }
 
   } catch (error) {
     console.error(`Command ${cmd} error:`, error);
 
     return message.reply(
-      `❌ ${cmd} failed: ${error.message || 'Unknown error'}. ` +
-      'Check bot permissions and role hierarchy.'
+      `❌ ${cmd} failed: ${error.message || 'Unknown error'}`
     ).catch(() => {});
   }
 });
 
-// TEMPORARY VOICE CHANNEL SYSTEM
+// TEMPORARY VOICE CHANNELS
 
 client.on('voiceStateUpdate', async (oldState, newState) => {
   try {
     const guild = newState.guild || oldState.guild;
     const gd = guildData(guild.id);
 
-    // CREATE TEMP ROOM
+    // CREATE ROOM
 
     if (
       newState.channelId &&
       newState.channelId === gd.joinChannelId
     ) {
       const member = newState.member;
-
       if (!member) return;
 
       if (
         gd.blacklist.includes(member.id) ||
-        (gd.whitelist.length > 0 && !gd.whitelist.includes(member.id))
+        (gd.whitelist.length > 0 &&
+          !gd.whitelist.includes(member.id))
       ) {
         await member.voice.disconnect().catch(() => {});
         return;
       }
 
       const channel = await guild.channels.create({
-        name: `🔊 ${member.user.username}`,
+        name: `🔊 ${member.user.username}`.slice(0, 100),
         type: ChannelType.GuildVoice,
         parent: gd.categoryId,
         permissionOverwrites: [
@@ -805,12 +984,15 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
 
       gd.tempChannels[channel.id] = {
         ownerId: member.id,
-        creatorId: member.id
+        creatorId: member.id,
+        panelMessageId: null,
+        previousPosition: null
       };
 
       saveData();
 
       // Apply blacklist to new room.
+
       for (const id of gd.blacklist) {
         await channel.permissionOverwrites.edit(id, {
           ViewChannel: false,
@@ -819,21 +1001,33 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
       }
 
       await member.voice.setChannel(channel).catch(async error => {
-        console.error('Move member error:', error);
+        console.error('Moving member failed:', error);
         delete gd.tempChannels[channel.id];
         saveData();
         await channel.delete().catch(() => {});
       });
+
+      // Send panel in voice channel chat.
+
+      if (member.voice.channelId === channel.id) {
+        await sendPanel(channel, member.id, gd).catch(error => {
+          console.error('Panel sending failed:', error);
+        });
+      }
     }
 
     // DELETE EMPTY TEMP ROOM
 
-    if (oldState.channelId && gd.tempChannels[oldState.channelId]) {
+    if (
+      oldState.channelId &&
+      gd.tempChannels[oldState.channelId]
+    ) {
       const oldChannel = oldState.channel;
 
       if (oldChannel && oldChannel.members.size === 0) {
         delete gd.tempChannels[oldState.channelId];
         saveData();
+
         await oldChannel.delete().catch(() => {});
       }
     }
@@ -843,8 +1037,10 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
   }
 });
 
+// LOGIN
+
 if (!process.env.DISCORD_TOKEN) {
-  console.error('DISCORD_TOKEN is missing from environment variables.');
+  console.error('DISCORD_TOKEN is missing.');
   process.exit(1);
 }
 

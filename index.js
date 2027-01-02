@@ -1,7 +1,8 @@
-
 require('dotenv').config();
 
 const fs = require('fs');
+const path = require('path');
+
 const {
   Client,
   GatewayIntentBits,
@@ -23,20 +24,41 @@ const client = new Client({
 });
 
 const PREFIX = '.';
-const DATA_FILE = './elite-data.json';
+
+// Persistent SKYHOST volume
+const DATA_DIR = '/data';
+const DATA_FILE = path.join(DATA_DIR, 'elite-data.json');
+
+try {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.accessSync(DATA_DIR, fs.constants.R_OK | fs.constants.W_OK);
+
+  const OLD_DATA_FILE = path.join(process.cwd(), 'elite-data.json');
+
+  if (!fs.existsSync(DATA_FILE) && fs.existsSync(OLD_DATA_FILE)) {
+    fs.copyFileSync(OLD_DATA_FILE, DATA_FILE);
+  }
+} catch (error) {
+  console.error('Storage error:', error);
+  process.exit(1);
+}
 
 let data = {};
 
 try {
   if (fs.existsSync(DATA_FILE)) {
-    data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    const raw = fs.readFileSync(DATA_FILE, 'utf8');
+    data = raw.trim() ? JSON.parse(raw) : {};
   }
 } catch (error) {
   console.error('Data loading error:', error);
+  process.exit(1);
 }
 
 function saveData() {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
+  const tempFile = `${DATA_FILE}.tmp`;
+  fs.writeFileSync(tempFile, JSON.stringify(data, null, 2));
+  fs.renameSync(tempFile, DATA_FILE);
 }
 
 function guildData(id) {
@@ -51,15 +73,15 @@ function guildData(id) {
   gd.whitelist ||= [];
   gd.aliases ||= {};
 
-  for (const [id, room] of Object.entries(gd.tempChannels)) {
+  for (const [channelId, room] of Object.entries(gd.tempChannels)) {
     if (typeof room === 'string') {
-      gd.tempChannels[id] = {
+      gd.tempChannels[channelId] = {
         ownerId: room,
         creatorId: room,
         panelMessageId: null,
         previousPosition: null
       };
-    } else {
+    } else if (room && typeof room === 'object') {
       room.ownerId ||= room.creatorId;
       room.creatorId ||= room.ownerId;
       room.panelMessageId ||= null;
@@ -82,11 +104,16 @@ function canManage(member) {
   );
 }
 
+function hasPermission(member, permission) {
+  return member.permissions.has(permission);
+}
+
 function getRoom(message) {
   const channel = message.member.voice.channel;
   const gd = guildData(message.guild.id);
 
   if (!channel || !gd.tempChannels[channel.id]) return null;
+
   return channel;
 }
 
@@ -104,6 +131,7 @@ function userMention(message) {
 
 async function fetchMember(guild, user) {
   if (!user) return null;
+
   return guild.members.fetch(user.id).catch(() => null);
 }
 
@@ -144,9 +172,10 @@ const validCommands = [
 ];
 
 function resolveCommand(gd, command) {
-  return gd.aliases[command] || builtInAliases[command] || command;
+  return gd.aliases[command] ||
+    builtInAliases[command] ||
+    command;
 }
-
 function helpText() {
   return [
     '**👑 ELITE BOT V3 — COMMANDS**',
@@ -202,33 +231,39 @@ function panelRows() {
         .setLabel('Lock')
         .setEmoji('🔒')
         .setStyle(ButtonStyle.Danger),
+
       new ButtonBuilder()
         .setCustomId('elite_unlock')
         .setLabel('Unlock')
         .setEmoji('🔓')
         .setStyle(ButtonStyle.Success),
+
       new ButtonBuilder()
         .setCustomId('elite_hide')
         .setLabel('Hide')
         .setEmoji('🙈')
         .setStyle(ButtonStyle.Secondary),
+
       new ButtonBuilder()
         .setCustomId('elite_unhide')
         .setLabel('Unhide')
         .setEmoji('👁️')
         .setStyle(ButtonStyle.Primary)
     ),
+
     new ActionRowBuilder().addComponents(
       new ButtonBuilder()
         .setCustomId('elite_info')
         .setLabel('Room Info')
         .setEmoji('📊')
         .setStyle(ButtonStyle.Secondary),
+
       new ButtonBuilder()
         .setCustomId('elite_top')
         .setLabel('Top')
         .setEmoji('⬆️')
         .setStyle(ButtonStyle.Secondary),
+
       new ButtonBuilder()
         .setCustomId('elite_bottom')
         .setLabel('Bottom')
@@ -259,7 +294,9 @@ async function getOwnedRoom(message, allowCreator = false) {
   const channel = getRoom(message);
 
   if (!channel) {
-    await message.reply('❌ Join your temporary voice room first.');
+    await message.reply(
+      '❌ Join your temporary voice room first.'
+    );
     return null;
   }
 
@@ -268,7 +305,9 @@ async function getOwnedRoom(message, allowCreator = false) {
 
   if (owner !== message.author.id) {
     if (!(allowCreator && creator === message.author.id)) {
-      await message.reply('❌ You are not the owner of this room.');
+      await message.reply(
+        '❌ You are not the owner of this room.'
+      );
       return null;
     }
   }
@@ -295,31 +334,39 @@ async function applyRoomAction(interaction, action) {
   }
 
   if (action === 'lock') {
-    await channel.permissionOverwrites.edit(interaction.guild.id, {
-      Connect: false
-    });
+    await channel.permissionOverwrites.edit(
+      interaction.guild.id,
+      { Connect: false }
+    );
   }
 
   if (action === 'unlock') {
-    await channel.permissionOverwrites.edit(interaction.guild.id, {
-      Connect: null
-    });
+    await channel.permissionOverwrites.edit(
+      interaction.guild.id,
+      { Connect: null }
+    );
   }
 
   if (action === 'hide') {
-    await channel.permissionOverwrites.edit(interaction.guild.id, {
-      ViewChannel: false
-    });
-    await channel.permissionOverwrites.edit(interaction.user.id, {
-      ViewChannel: true,
-      Connect: true
-    });
+    await channel.permissionOverwrites.edit(
+      interaction.guild.id,
+      { ViewChannel: false }
+    );
+
+    await channel.permissionOverwrites.edit(
+      interaction.user.id,
+      {
+        ViewChannel: true,
+        Connect: true
+      }
+    );
   }
 
   if (action === 'unhide') {
-    await channel.permissionOverwrites.edit(interaction.guild.id, {
-      ViewChannel: null
-    });
+    await channel.permissionOverwrites.edit(
+      interaction.guild.id,
+      { ViewChannel: null }
+    );
   }
 
   if (action === 'top' || action === 'bottom') {
@@ -334,7 +381,9 @@ async function applyRoomAction(interaction, action) {
       ? siblings.first()
       : siblings.last();
 
-    if (target) await channel.setPosition(target.position);
+    if (target) {
+      await channel.setPosition(target.position);
+    }
   }
 
   if (action === 'info') {
@@ -356,18 +405,23 @@ async function applyRoomAction(interaction, action) {
 }
 
 client.once('ready', () => {
-  console.log(`ELITE BOT V3 online as ${client.user.tag}`);
+  console.log(
+    `ELITE BOT V3 online as ${client.user.tag}`
+  );
 });
 
 // PANEL BUTTONS
 
 client.on('interactionCreate', async interaction => {
   if (!interaction.isButton()) return;
-
   if (!interaction.customId.startsWith('elite_')) return;
 
   try {
-    const action = interaction.customId.replace('elite_', '');
+    const action = interaction.customId.replace(
+      'elite_',
+      ''
+    );
+
     await applyRoomAction(interaction, action);
   } catch (error) {
     console.error('Panel error:', error);
@@ -384,14 +438,17 @@ client.on('interactionCreate', async interaction => {
     }
   }
 });
-
 // COMMANDS
 
 client.on('messageCreate', async message => {
   if (message.author.bot || !message.guild) return;
   if (!message.content.startsWith(PREFIX)) return;
 
-  const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
+  const args = message.content
+    .slice(PREFIX.length)
+    .trim()
+    .split(/\s+/);
+
   const originalCommand = (args.shift() || '').toLowerCase();
 
   const gd = guildData(message.guild.id);
@@ -564,21 +621,32 @@ client.on('messageCreate', async message => {
               Connect: allow
             });
           }
+
           success++;
         } catch (error) {
           failed++;
-          console.error('Permission error:', channel.id, error.message);
+          console.error(
+            'Permission error:',
+            channel.id,
+            error.message
+          );
         }
       }
 
       if (cmd === 'permit') {
         gd.blacklist = gd.blacklist.filter(id => id !== user.id);
-        if (!gd.whitelist.includes(user.id)) gd.whitelist.push(user.id);
+
+        if (!gd.whitelist.includes(user.id)) {
+          gd.whitelist.push(user.id);
+        }
       }
 
       if (cmd === 'reject') {
         gd.whitelist = gd.whitelist.filter(id => id !== user.id);
-        if (!gd.blacklist.includes(user.id)) gd.blacklist.push(user.id);
+
+        if (!gd.blacklist.includes(user.id)) {
+          gd.blacklist.push(user.id);
+        }
 
         if (member.voice.channel) {
           await member.voice.disconnect().catch(() => {});
@@ -600,8 +668,7 @@ client.on('messageCreate', async message => {
         `Channels updated: ${success}\nFailed: ${failed}`
       );
     }
-
-    // BLACKLIST / WHITELIST
+        // BLACKLIST / WHITELIST
 
     if ([
       'blacklist', 'unblacklist',
@@ -625,6 +692,7 @@ client.on('messageCreate', async message => {
 
       if (adding) {
         if (!list.includes(user.id)) list.push(user.id);
+
         const index = other.indexOf(user.id);
         if (index !== -1) other.splice(index, 1);
       } else {
@@ -633,6 +701,7 @@ client.on('messageCreate', async message => {
       }
 
       saveData();
+
       return message.reply(`✅ ${cmd} updated for ${user.tag}.`);
     }
 
@@ -642,7 +711,9 @@ client.on('messageCreate', async message => {
       if (!hasPermission(
         message.member,
         PermissionsBitField.Flags.KickMembers
-      )) return message.reply('❌ Kick Members permission required.');
+      )) {
+        return message.reply('❌ Kick Members permission required.');
+      }
 
       const user = userMention(message);
       if (!user) return message.reply('Use: .kick @user');
@@ -651,6 +722,7 @@ client.on('messageCreate', async message => {
       if (!member) return message.reply('❌ Member not found.');
 
       await member.kick('Kicked by ELITE BOT');
+
       return message.reply(`✅ ${user.tag} kicked.`);
     }
 
@@ -658,12 +730,15 @@ client.on('messageCreate', async message => {
       if (!hasPermission(
         message.member,
         PermissionsBitField.Flags.BanMembers
-      )) return message.reply('❌ Ban Members permission required.');
+      )) {
+        return message.reply('❌ Ban Members permission required.');
+      }
 
       const user = userMention(message);
       if (!user) return message.reply('Use: .ban @user');
 
       await message.guild.members.ban(user.id);
+
       return message.reply(`✅ ${user.tag} banned.`);
     }
 
@@ -671,7 +746,9 @@ client.on('messageCreate', async message => {
       if (!hasPermission(
         message.member,
         PermissionsBitField.Flags.ModerateMembers
-      )) return message.reply('❌ Moderate Members permission required.');
+      )) {
+        return message.reply('❌ Moderate Members permission required.');
+      }
 
       const user = userMention(message);
       const duration = args[1];
@@ -681,7 +758,9 @@ client.on('messageCreate', async message => {
       }
 
       const match = duration.match(/^(\d+)(m|h|d)$/i);
-      if (!match) return message.reply('Use m, h or d.');
+      if (!match) {
+        return message.reply('Use m, h or d.');
+      }
 
       const multiplier = {
         m: 60000,
@@ -689,24 +768,33 @@ client.on('messageCreate', async message => {
         d: 86400000
       };
 
-      const time = Number(match[1]) * multiplier[match[2].toLowerCase()];
+      const time =
+        Number(match[1]) *
+        multiplier[match[2].toLowerCase()];
 
       if (time < 60000 || time > 28 * 86400000) {
-        return message.reply('Duration must be 1 minute to 28 days.');
+        return message.reply(
+          'Duration must be 1 minute to 28 days.'
+        );
       }
 
       const member = await fetchMember(message.guild, user);
       if (!member) return message.reply('❌ Member not found.');
 
       await member.timeout(time);
-      return message.reply(`✅ ${user.tag} timed out for ${duration}.`);
+
+      return message.reply(
+        `✅ ${user.tag} timed out for ${duration}.`
+      );
     }
 
     if (cmd === 'clear') {
       if (!hasPermission(
         message.member,
         PermissionsBitField.Flags.ManageMessages
-      )) return message.reply('❌ Manage Messages permission required.');
+      )) {
+        return message.reply('❌ Manage Messages permission required.');
+      }
 
       const amount = Number(args[0]);
 
@@ -714,7 +802,10 @@ client.on('messageCreate', async message => {
         return message.reply('Use: .clear 10 (1-99)');
       }
 
-      const deleted = await message.channel.bulkDelete(amount + 1, true);
+      const deleted = await message.channel.bulkDelete(
+        amount + 1,
+        true
+      );
 
       return message.channel.send(
         `✅ Deleted ${Math.max(0, deleted.size - 1)} messages.`
@@ -727,13 +818,17 @@ client.on('messageCreate', async message => {
       const channel = getRoom(message);
 
       if (!channel) {
-        return message.reply('❌ Join an ELITE temporary room first.');
+        return message.reply(
+          '❌ Join an ELITE temporary room first.'
+        );
       }
 
       const currentOwner = getOwner(gd, channel.id);
 
       if (currentOwner && channel.members.has(currentOwner)) {
-        return message.reply('❌ This room already has an active owner.');
+        return message.reply(
+          '❌ This room already has an active owner.'
+        );
       }
 
       gd.tempChannels[channel.id].ownerId = message.author.id;
@@ -760,42 +855,57 @@ client.on('messageCreate', async message => {
       if (!channel) return;
 
       if (cmd === 'lock') {
-        await channel.permissionOverwrites.edit(message.guild.id, {
-          Connect: false
-        });
+        await channel.permissionOverwrites.edit(
+          message.guild.id,
+          { Connect: false }
+        );
+
         return message.reply('🔒 Room locked.');
       }
 
       if (cmd === 'unlock') {
-        await channel.permissionOverwrites.edit(message.guild.id, {
-          Connect: null
-        });
+        await channel.permissionOverwrites.edit(
+          message.guild.id,
+          { Connect: null }
+        );
+
         return message.reply('🔓 Room unlocked.');
       }
 
       if (cmd === 'hide') {
-        await channel.permissionOverwrites.edit(message.guild.id, {
-          ViewChannel: false
-        });
-        await channel.permissionOverwrites.edit(message.author.id, {
-          ViewChannel: true,
-          Connect: true
-        });
+        await channel.permissionOverwrites.edit(
+          message.guild.id,
+          { ViewChannel: false }
+        );
+
+        await channel.permissionOverwrites.edit(
+          message.author.id,
+          {
+            ViewChannel: true,
+            Connect: true
+          }
+        );
+
         return message.reply('🙈 Room hidden.');
       }
 
       if (cmd === 'unhide') {
-        await channel.permissionOverwrites.edit(message.guild.id, {
-          ViewChannel: null
-        });
+        await channel.permissionOverwrites.edit(
+          message.guild.id,
+          { ViewChannel: null }
+        );
+
         return message.reply('👁️ Room visible.');
       }
 
       if (cmd === 'transfer') {
         const user = userMention(message);
-        if (!user) return message.reply('Use: .transfer @user');
+        if (!user) {
+          return message.reply('Use: .transfer @user');
+        }
 
         const member = await fetchMember(message.guild, user);
+
         if (!member || member.user.bot) {
           return message.reply('❌ Valid human member required.');
         }
@@ -803,12 +913,16 @@ client.on('messageCreate', async message => {
         gd.tempChannels[channel.id].ownerId = user.id;
         saveData();
 
-        return message.reply(`👑 Ownership transferred to ${user.tag}.`);
+        return message.reply(
+          `👑 Ownership transferred to ${user.tag}.`
+        );
       }
 
       if (cmd === 'reclaim') {
         if (getCreator(gd, channel.id) !== message.author.id) {
-          return message.reply('❌ Only the original creator can reclaim.');
+          return message.reply(
+            '❌ Only the original creator can reclaim.'
+          );
         }
 
         gd.tempChannels[channel.id].ownerId = message.author.id;
@@ -829,7 +943,9 @@ client.on('messageCreate', async message => {
           ? siblings.first()
           : siblings.last();
 
-        if (target) await channel.setPosition(target.position);
+        if (target) {
+          await channel.setPosition(target.position);
+        }
 
         return message.reply(`✅ Room moved to ${cmd}.`);
       }
@@ -845,39 +961,64 @@ client.on('messageCreate', async message => {
           `Bitrate: ${channel.bitrate}`
         );
       }
-
-      if (cmd === 'tlock' || cmd === 'tunlock') {
-        await channel.permissionOverwrites.edit(message.guild.id, {
-          SendMessages: cmd === 'tlock' ? false : null
-        });
+            if (cmd === 'tlock' || cmd === 'tunlock') {
+        await channel.permissionOverwrites.edit(
+          message.guild.id,
+          {
+            SendMessages: cmd === 'tlock' ? false : null
+          }
+        );
 
         return message.reply(
-          cmd === 'tlock' ? '🔒 Room chat locked.' : '🔓 Room chat unlocked.'
+          cmd === 'tlock'
+            ? '🔒 Room chat locked.'
+            : '🔓 Room chat unlocked.'
         );
       }
 
       if (cmd === 'tmute' || cmd === 'tunmute') {
         const user = userMention(message);
-        if (!user) return message.reply(`Use: .${cmd} @user`);
+        if (!user) {
+          return message.reply(`Use: .${cmd} @user`);
+        }
 
-        await channel.permissionOverwrites.edit(user.id, {
-          SendMessages: cmd === 'tmute' ? false : null
-        });
+        await channel.permissionOverwrites.edit(
+          user.id,
+          {
+            SendMessages: cmd === 'tmute' ? false : null
+          }
+        );
 
-        return message.reply(`✅ ${cmd} completed for ${user.tag}.`);
+        return message.reply(
+          `✅ ${cmd} completed for ${user.tag}.`
+        );
       }
 
       if (cmd === 'add' || cmd === 'remove') {
         const user = userMention(message);
-        if (!user) return message.reply(`Use: .${cmd} @user`);
+        if (!user) {
+          return message.reply(`Use: .${cmd} @user`);
+        }
 
         const member = await fetchMember(message.guild, user);
-        if (!member) return message.reply('❌ Member not found.');
+        if (!member) {
+          return message.reply('❌ Member not found.');
+        }
 
-        await channel.permissionOverwrites.edit(user.id, {
-          ViewChannel: cmd === 'add',
-          Connect: cmd === 'add'
-        });
+        await channel.permissionOverwrites.edit(
+          user.id,
+          {
+            ViewChannel: cmd === 'add',
+            Connect: cmd === 'add'
+          }
+        );
+
+        if (
+          cmd === 'remove' &&
+          member.voice.channelId === channel.id
+        ) {
+          await member.voice.disconnect().catch(() => {});
+        }
 
         return message.reply(
           cmd === 'add'
@@ -889,12 +1030,19 @@ client.on('messageCreate', async message => {
       if (cmd === 'limit') {
         const limit = Number(args[0]);
 
-        if (!Number.isInteger(limit) || limit < 0 || limit > 99) {
+        if (
+          !Number.isInteger(limit) ||
+          limit < 0 ||
+          limit > 99
+        ) {
           return message.reply('Use: .limit 5 (0-99)');
         }
 
         await channel.setUserLimit(limit);
-        return message.reply(`✅ Limit set to ${limit || 'unlimited'}.`);
+
+        return message.reply(
+          `✅ Limit set to ${limit || 'unlimited'}.`
+        );
       }
 
       if (cmd === 'name') {
@@ -905,6 +1053,7 @@ client.on('messageCreate', async message => {
         }
 
         await channel.setName(name);
+
         return message.reply(`✅ Room renamed to ${name}.`);
       }
 
@@ -925,7 +1074,10 @@ client.on('messageCreate', async message => {
         }
 
         await channel.setBitrate(bitrate);
-        return message.reply(`✅ Bitrate set to ${bitrate}.`);
+
+        return message.reply(
+          `✅ Bitrate set to ${bitrate}.`
+        );
       }
     }
 
@@ -960,8 +1112,10 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
 
       if (
         gd.blacklist.includes(member.id) ||
-        (gd.whitelist.length > 0 &&
-          !gd.whitelist.includes(member.id))
+        (
+          gd.whitelist.length > 0 &&
+          !gd.whitelist.includes(member.id)
+        )
       ) {
         await member.voice.disconnect().catch(() => {});
         return;
@@ -991,7 +1145,7 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
 
       saveData();
 
-      // Apply blacklist to new room.
+      // Apply blacklist to the new room.
 
       for (const id of gd.blacklist) {
         await channel.permissionOverwrites.edit(id, {
@@ -1002,8 +1156,10 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
 
       await member.voice.setChannel(channel).catch(async error => {
         console.error('Moving member failed:', error);
+
         delete gd.tempChannels[channel.id];
         saveData();
+
         await channel.delete().catch(() => {});
       });
 

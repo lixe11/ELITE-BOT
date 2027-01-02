@@ -25,7 +25,8 @@ const client = new Client({
 
 const PREFIX = '.';
 
-// Persistent SKYHOST volume
+// PERSISTENT STORAGE
+
 const DATA_DIR = '/data';
 const DATA_FILE = path.join(DATA_DIR, 'elite-data.json');
 
@@ -33,10 +34,10 @@ try {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.accessSync(DATA_DIR, fs.constants.R_OK | fs.constants.W_OK);
 
-  const OLD_DATA_FILE = path.join(process.cwd(), 'elite-data.json');
+  const oldFile = path.join(process.cwd(), 'elite-data.json');
 
-  if (!fs.existsSync(DATA_FILE) && fs.existsSync(OLD_DATA_FILE)) {
-    fs.copyFileSync(OLD_DATA_FILE, DATA_FILE);
+  if (!fs.existsSync(DATA_FILE) && fs.existsSync(oldFile)) {
+    fs.copyFileSync(oldFile, DATA_FILE);
   }
 } catch (error) {
   console.error('Storage error:', error);
@@ -92,6 +93,8 @@ function guildData(id) {
   return gd;
 }
 
+// PERMISSIONS
+
 function isAdmin(member) {
   return member.permissions.has(
     PermissionsBitField.Flags.Administrator
@@ -107,6 +110,8 @@ function canManage(member) {
 function hasPermission(member, permission) {
   return member.permissions.has(permission);
 }
+
+// VOICE HELPERS
 
 function getRoom(message) {
   const channel = message.member.voice.channel;
@@ -131,11 +136,13 @@ function userMention(message) {
 
 async function fetchMember(guild, user) {
   if (!user) return null;
-
   return guild.members.fetch(user.id).catch(() => null);
 }
 
+// BUILT-IN ALIASES
+
 const builtInAliases = {
+  aliases: 'alias',
   show: 'unhide',
   open: 'unlock',
   unlok: 'unlock',
@@ -176,9 +183,11 @@ function resolveCommand(gd, command) {
     builtInAliases[command] ||
     command;
 }
+// HELP
+
 function helpText() {
   return [
-    '**👑 ELITE BOT V3 — COMMANDS**',
+    '**👑 ELITE BOT V4 — COMMANDS**',
     '',
     '**🎙️ Voice System**',
     '`.setup` — Create voice system',
@@ -197,8 +206,7 @@ function helpText() {
     '',
     '**👥 Members**',
     '`.add @user` / `.remove @user`',
-    '`.permit @user` / `.unpermit @user`',
-    '`.reject @user` / `.unreject @user`',
+    '`.permit @user` / `.reject @user`',
     '',
     '**💬 Text Controls**',
     '`.tlock` / `.tunlock`',
@@ -209,9 +217,10 @@ function helpText() {
     '`.whitelist @user` / `.unwhitelist @user`',
     '',
     '**⚙️ Aliases**',
-    '`.alias reject tfo`',
-    '`.alias list`',
+    '`.aliases` — Alias help',
+    '`.alias add reject tfo`',
     '`.alias remove tfo`',
+    '`.alias list`',
     '',
     '**⚖️ Moderation**',
     '`.kick @user` `.ban @user`',
@@ -222,6 +231,8 @@ function helpText() {
     '`.vip` `.wrapped` `.task`'
   ].join('\n');
 }
+
+// PANEL BUTTONS
 
 function panelRows() {
   return [
@@ -289,6 +300,8 @@ async function sendPanel(channel, ownerId, gd) {
   saveData();
 }
 
+// ROOM OWNERSHIP
+
 async function getOwnedRoom(message, allowCreator = false) {
   const gd = guildData(message.guild.id);
   const channel = getRoom(message);
@@ -314,6 +327,8 @@ async function getOwnedRoom(message, allowCreator = false) {
 
   return channel;
 }
+
+// PANEL ACTIONS
 
 async function applyRoomAction(interaction, action) {
   const gd = guildData(interaction.guild.id);
@@ -355,10 +370,7 @@ async function applyRoomAction(interaction, action) {
 
     await channel.permissionOverwrites.edit(
       interaction.user.id,
-      {
-        ViewChannel: true,
-        Connect: true
-      }
+      { ViewChannel: true, Connect: true }
     );
   }
 
@@ -381,9 +393,7 @@ async function applyRoomAction(interaction, action) {
       ? siblings.first()
       : siblings.last();
 
-    if (target) {
-      await channel.setPosition(target.position);
-    }
+    if (target) await channel.setPosition(target.position);
   }
 
   if (action === 'info') {
@@ -404,24 +414,20 @@ async function applyRoomAction(interaction, action) {
   });
 }
 
+// BOT READY
+
 client.once('ready', () => {
-  console.log(
-    `ELITE BOT V3 online as ${client.user.tag}`
-  );
+  console.log(`ELITE BOT V4 online as ${client.user.tag}`);
 });
 
-// PANEL BUTTONS
+// PANEL INTERACTIONS
 
 client.on('interactionCreate', async interaction => {
   if (!interaction.isButton()) return;
   if (!interaction.customId.startsWith('elite_')) return;
 
   try {
-    const action = interaction.customId.replace(
-      'elite_',
-      ''
-    );
-
+    const action = interaction.customId.replace('elite_', '');
     await applyRoomAction(interaction, action);
   } catch (error) {
     console.error('Panel error:', error);
@@ -466,64 +472,106 @@ client.on('messageCreate', async message => {
     if (cmd === 'alias') {
       const action = (args[0] || '').toLowerCase();
 
+      if (!action) {
+        return message.reply(
+          '**『 Alias 』**\n' +
+          'Manage your custom command aliases\n\n' +
+          '**Actions:**\n' +
+          '`.alias add <command> <alias>`\n' +
+          '`.alias remove <command | alias>`\n' +
+          '`.alias list`'
+        );
+      }
+
       if (action === 'list') {
         const entries = Object.entries(gd.aliases);
 
-        if (!entries.length) {
-          return message.reply('No custom aliases configured.');
+        return message.reply(
+          '**『 Alias List 』**\n' +
+          (
+            entries.length
+              ? entries.map(([alias, command]) =>
+                  `\`${alias}\` → \`${command}\``
+                ).join('\n')
+              : 'No aliases configured.'
+          )
+        );
+      }
+
+      if (action === 'add') {
+        const target = (args[1] || '').toLowerCase();
+        const alias = (args[2] || '').toLowerCase();
+
+        if (!target || !alias) {
+          return message.reply(
+            'Use: `.alias add <command> <alias>`'
+          );
         }
 
+        if (!validCommands.includes(target)) {
+          return message.reply('❌ Unknown command.');
+        }
+
+        if (
+          validCommands.includes(alias) ||
+          builtInAliases[alias] ||
+          gd.aliases[alias]
+        ) {
+          return message.reply('❌ Alias already reserved.');
+        }
+
+        if (!/^[a-z0-9_-]{2,20}$/.test(alias)) {
+          return message.reply(
+            '❌ Alias must be 2-20 characters.'
+          );
+        }
+
+        gd.aliases[alias] = target;
+        saveData();
+
         return message.reply(
-          '**Your aliases:**\n' +
-          entries.map(([a, c]) => `\`${a}\` → \`${c}\``).join('\n')
+          `✅ Alias created: \`.${alias}\` → \`.${target}\``
         );
       }
 
       if (action === 'remove') {
         const name = (args[1] || '').toLowerCase();
 
-        if (!name || !gd.aliases[name]) {
-          return message.reply('Use: `.alias remove aliasName`');
+        if (!name) {
+          return message.reply(
+            'Use: `.alias remove <command | alias>`'
+          );
         }
 
-        delete gd.aliases[name];
+        let removed = 0;
+
+        if (gd.aliases[name]) {
+          delete gd.aliases[name];
+          removed++;
+        }
+
+        for (const [alias, command] of Object.entries(gd.aliases)) {
+          if (command === name) {
+            delete gd.aliases[alias];
+            removed++;
+          }
+        }
+
+        if (!removed) {
+          return message.reply(
+            '❌ Alias or command not found.'
+          );
+        }
+
         saveData();
 
-        return message.reply(`✅ Alias \`${name}\` removed.`);
-      }
-
-      const aliasName = (args[0] || '').toLowerCase();
-      const target = (args[1] || '').toLowerCase();
-
-      if (!aliasName || !target) {
         return message.reply(
-          'Use: `.alias reject tfo`\n' +
-          'List: `.alias list`\n' +
-          'Remove: `.alias remove tfo`'
+          `✅ Removed ${removed} alias(es).`
         );
       }
 
-      if (!validCommands.includes(target)) {
-        return message.reply('❌ Unknown target command.');
-      }
-
-      if (
-        validCommands.includes(aliasName) ||
-        builtInAliases[aliasName] ||
-        gd.aliases[aliasName]
-      ) {
-        return message.reply('❌ This alias name is already reserved.');
-      }
-
-      if (!/^[a-z0-9_-]{2,20}$/.test(aliasName)) {
-        return message.reply('❌ Alias must be 2-20 letters or numbers.');
-      }
-
-      gd.aliases[aliasName] = target;
-      saveData();
-
       return message.reply(
-        `✅ Alias created: \`.${aliasName}\` now runs \`.${target}\`.`
+        '❌ Unknown action. Use `.aliases` to see help.'
       );
     }
 
@@ -534,21 +582,28 @@ client.on('messageCreate', async message => {
       if (!channel) return;
 
       await sendPanel(channel, message.author.id, gd);
-      return message.reply('✅ Panel sent inside your voice room chat.');
+
+      return message.reply(
+        '✅ Panel sent inside your voice room chat.'
+      );
     }
 
     // SETUP
 
     if (cmd === 'setup') {
       if (!canManage(message.member)) {
-        return message.reply('❌ Manage Channels permission required.');
+        return message.reply(
+          '❌ Manage Channels permission required.'
+        );
       }
 
       if (
         gd.joinChannelId &&
         message.guild.channels.cache.has(gd.joinChannelId)
       ) {
-        return message.reply('⚠️ Voice setup already exists.');
+        return message.reply(
+          '⚠️ Voice setup already exists.'
+        );
       }
 
       const category = await message.guild.channels.create({
@@ -566,10 +621,12 @@ client.on('messageCreate', async message => {
       gd.joinChannelId = join.id;
       saveData();
 
-      return message.reply('✅ ELITE voice setup created.');
+      return message.reply(
+        '✅ ELITE voice setup created.'
+      );
     }
 
-    // VIP / INFO
+    // VIP / TASK / WRAPPED
 
     if (cmd === 'vip') {
       return message.reply(
@@ -578,94 +635,99 @@ client.on('messageCreate', async message => {
     }
 
     if (cmd === 'task') {
-      return message.reply('📋 Task system is not configured yet.');
+      return message.reply(
+        '📋 Task system is not configured yet.'
+      );
     }
 
     if (cmd === 'wrapped') {
       return message.reply(
-        '📊 Wrapped statistics are not available yet. ' +
-        'Historical activity was not collected.'
+        '📊 Wrapped statistics are not available yet. Historical activity was not collected.'
       );
     }
 
-    // GLOBAL PERMISSIONS
+    // REJECT / PERMIT / UNREJECT / UNPERMIT
 
     if (['permit', 'unpermit', 'reject', 'unreject'].includes(cmd)) {
       if (!canManage(message.member)) {
-        return message.reply('❌ Manage Channels permission required.');
+        return message.reply(
+          '❌ Manage Channels permission required.'
+        );
       }
 
       const user = userMention(message);
-      if (!user) return message.reply(`Use: .${cmd} @user`);
+      if (!user) {
+        return message.reply(`Use: .${cmd} @user`);
+      }
 
       const member = await fetchMember(message.guild, user);
-      if (!member) return message.reply('❌ Member not found.');
+      if (!member) {
+        return message.reply('❌ Member not found.');
+      }
+
+      const rejecting = cmd === 'reject';
+      const permitting = cmd === 'permit';
+
+      if (rejecting) {
+        if (!gd.blacklist.includes(user.id)) {
+          gd.blacklist.push(user.id);
+        }
+
+        gd.whitelist = gd.whitelist.filter(
+          id => id !== user.id
+        );
+      }
+
+      if (permitting) {
+        gd.blacklist = gd.blacklist.filter(
+          id => id !== user.id
+        );
+      }
+
+      if (cmd === 'unreject') {
+        gd.blacklist = gd.blacklist.filter(
+          id => id !== user.id
+        );
+      }
 
       let success = 0;
       let failed = 0;
 
-      const allow = cmd === 'permit' || cmd === 'unreject';
-      const reset = cmd === 'unpermit' || cmd === 'unreject';
-
       const channels = message.guild.channels.cache.filter(
-        c => c.type === ChannelType.GuildVoice
+        channel => channel.type === ChannelType.GuildVoice
       );
 
       for (const [, channel] of channels) {
         try {
-          if (reset) {
-            await channel.permissionOverwrites.delete(user.id);
-          } else {
-            await channel.permissionOverwrites.edit(user.id, {
-              ViewChannel: allow,
-              Connect: allow
-            });
-          }
+          await channel.permissionOverwrites.edit(
+            user.id,
+            {
+              ViewChannel: rejecting ? false : null,
+              Connect: rejecting ? false : null
+            }
+          );
 
           success++;
         } catch (error) {
           failed++;
           console.error(
-            'Permission error:',
+            'Voice permission error:',
             channel.id,
             error.message
           );
         }
       }
 
-      if (cmd === 'permit') {
-        gd.blacklist = gd.blacklist.filter(id => id !== user.id);
-
-        if (!gd.whitelist.includes(user.id)) {
-          gd.whitelist.push(user.id);
-        }
-      }
-
-      if (cmd === 'reject') {
-        gd.whitelist = gd.whitelist.filter(id => id !== user.id);
-
-        if (!gd.blacklist.includes(user.id)) {
-          gd.blacklist.push(user.id);
-        }
-
-        if (member.voice.channel) {
-          await member.voice.disconnect().catch(() => {});
-        }
-      }
-
-      if (cmd === 'unpermit') {
-        gd.whitelist = gd.whitelist.filter(id => id !== user.id);
-      }
-
-      if (cmd === 'unreject') {
-        gd.blacklist = gd.blacklist.filter(id => id !== user.id);
+      if (rejecting && member.voice.channel) {
+        await member.voice.disconnect().catch(() => {});
       }
 
       saveData();
 
       return message.reply(
-        `✅ ${cmd} completed.\n` +
-        `Channels updated: ${success}\nFailed: ${failed}`
+        `✅ ${cmd} completed for ${user.tag}.\n` +
+        `Voice channels updated: ${success}\n` +
+        `Failed: ${failed}`
       );
     }
         // BLACKLIST / WHITELIST
@@ -678,11 +740,15 @@ client.on('messageCreate', async message => {
         message.member,
         PermissionsBitField.Flags.ManageGuild
       )) {
-        return message.reply('❌ Manage Server permission required.');
+        return message.reply(
+          '❌ Manage Server permission required.'
+        );
       }
 
       const user = userMention(message);
-      if (!user) return message.reply(`Use: .${cmd} @user`);
+      if (!user) {
+        return message.reply(`Use: .${cmd} @user`);
+      }
 
       const black = cmd.includes('blacklist');
       const adding = !cmd.startsWith('un');
@@ -702,36 +768,46 @@ client.on('messageCreate', async message => {
 
       saveData();
 
-      return message.reply(`✅ ${cmd} updated for ${user.tag}.`);
+      return message.reply(
+        `✅ ${cmd} updated for ${user.tag}.`
+      );
     }
 
-    // MODERATION
+    // KICK
 
     if (cmd === 'kick') {
       if (!hasPermission(
         message.member,
         PermissionsBitField.Flags.KickMembers
       )) {
-        return message.reply('❌ Kick Members permission required.');
+        return message.reply(
+          '❌ Kick Members permission required.'
+        );
       }
 
       const user = userMention(message);
       if (!user) return message.reply('Use: .kick @user');
 
       const member = await fetchMember(message.guild, user);
-      if (!member) return message.reply('❌ Member not found.');
+      if (!member) {
+        return message.reply('❌ Member not found.');
+      }
 
       await member.kick('Kicked by ELITE BOT');
 
       return message.reply(`✅ ${user.tag} kicked.`);
     }
 
+    // BAN
+
     if (cmd === 'ban') {
       if (!hasPermission(
         message.member,
         PermissionsBitField.Flags.BanMembers
       )) {
-        return message.reply('❌ Ban Members permission required.');
+        return message.reply(
+          '❌ Ban Members permission required.'
+        );
       }
 
       const user = userMention(message);
@@ -742,12 +818,16 @@ client.on('messageCreate', async message => {
       return message.reply(`✅ ${user.tag} banned.`);
     }
 
+    // TIMEOUT
+
     if (cmd === 'timeout') {
       if (!hasPermission(
         message.member,
         PermissionsBitField.Flags.ModerateMembers
       )) {
-        return message.reply('❌ Moderate Members permission required.');
+        return message.reply(
+          '❌ Moderate Members permission required.'
+        );
       }
 
       const user = userMention(message);
@@ -758,6 +838,7 @@ client.on('messageCreate', async message => {
       }
 
       const match = duration.match(/^(\d+)(m|h|d)$/i);
+
       if (!match) {
         return message.reply('Use m, h or d.');
       }
@@ -779,7 +860,9 @@ client.on('messageCreate', async message => {
       }
 
       const member = await fetchMember(message.guild, user);
-      if (!member) return message.reply('❌ Member not found.');
+      if (!member) {
+        return message.reply('❌ Member not found.');
+      }
 
       await member.timeout(time);
 
@@ -788,17 +871,25 @@ client.on('messageCreate', async message => {
       );
     }
 
+    // CLEAR MESSAGES
+
     if (cmd === 'clear') {
       if (!hasPermission(
         message.member,
         PermissionsBitField.Flags.ManageMessages
       )) {
-        return message.reply('❌ Manage Messages permission required.');
+        return message.reply(
+          '❌ Manage Messages permission required.'
+        );
       }
 
       const amount = Number(args[0]);
 
-      if (!Number.isInteger(amount) || amount < 1 || amount > 99) {
+      if (
+        !Number.isInteger(amount) ||
+        amount < 1 ||
+        amount > 99
+      ) {
         return message.reply('Use: .clear 10 (1-99)');
       }
 
@@ -812,7 +903,7 @@ client.on('messageCreate', async message => {
       );
     }
 
-    // CLAIM
+    // CLAIM ROOM
 
     if (cmd === 'claim') {
       const channel = getRoom(message);
@@ -834,7 +925,9 @@ client.on('messageCreate', async message => {
       gd.tempChannels[channel.id].ownerId = message.author.id;
       saveData();
 
-      return message.reply('👑 You are now the room owner.');
+      return message.reply(
+        '👑 You are now the room owner.'
+      );
     }
 
     // ROOM COMMANDS
@@ -880,10 +973,7 @@ client.on('messageCreate', async message => {
 
         await channel.permissionOverwrites.edit(
           message.author.id,
-          {
-            ViewChannel: true,
-            Connect: true
-          }
+          { ViewChannel: true, Connect: true }
         );
 
         return message.reply('🙈 Room hidden.');
@@ -907,7 +997,9 @@ client.on('messageCreate', async message => {
         const member = await fetchMember(message.guild, user);
 
         if (!member || member.user.bot) {
-          return message.reply('❌ Valid human member required.');
+          return message.reply(
+            '❌ Valid human member required.'
+          );
         }
 
         gd.tempChannels[channel.id].ownerId = user.id;
@@ -928,7 +1020,9 @@ client.on('messageCreate', async message => {
         gd.tempChannels[channel.id].ownerId = message.author.id;
         saveData();
 
-        return message.reply('👑 Original ownership reclaimed.');
+        return message.reply(
+          '👑 Original ownership reclaimed.'
+        );
       }
 
       if (cmd === 'top' || cmd === 'bottom') {
@@ -961,7 +1055,9 @@ client.on('messageCreate', async message => {
           `Bitrate: ${channel.bitrate}`
         );
       }
-            if (cmd === 'tlock' || cmd === 'tunlock') {
+            // TEXT LOCK / UNLOCK
+
+      if (cmd === 'tlock' || cmd === 'tunlock') {
         await channel.permissionOverwrites.edit(
           message.guild.id,
           {
@@ -975,6 +1071,8 @@ client.on('messageCreate', async message => {
             : '🔓 Room chat unlocked.'
         );
       }
+
+      // TEXT MUTE / UNMUTE
 
       if (cmd === 'tmute' || cmd === 'tunmute') {
         const user = userMention(message);
@@ -993,6 +1091,8 @@ client.on('messageCreate', async message => {
           `✅ ${cmd} completed for ${user.tag}.`
         );
       }
+
+      // ADD / REMOVE MEMBER
 
       if (cmd === 'add' || cmd === 'remove') {
         const user = userMention(message);
@@ -1027,6 +1127,8 @@ client.on('messageCreate', async message => {
         );
       }
 
+      // ROOM LIMIT
+
       if (cmd === 'limit') {
         const limit = Number(args[0]);
 
@@ -1045,6 +1147,8 @@ client.on('messageCreate', async message => {
         );
       }
 
+      // ROOM NAME
+
       if (cmd === 'name') {
         const name = args.join(' ').trim();
 
@@ -1056,6 +1160,8 @@ client.on('messageCreate', async message => {
 
         return message.reply(`✅ Room renamed to ${name}.`);
       }
+
+      // ROOM BITRATE
 
       if (cmd === 'bitrate') {
         const bitrate = Number(args[0]);
@@ -1082,7 +1188,9 @@ client.on('messageCreate', async message => {
     }
 
     if (!validCommands.includes(cmd)) {
-      return message.reply('❓ Unknown command. Use `.help`.');
+      return message.reply(
+        '❓ Unknown command. Use `.help`.'
+      );
     }
 
   } catch (error) {
@@ -1101,7 +1209,7 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
     const guild = newState.guild || oldState.guild;
     const gd = guildData(guild.id);
 
-    // CREATE ROOM
+    // CREATE TEMPORARY ROOM
 
     if (
       newState.channelId &&
@@ -1110,13 +1218,8 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
       const member = newState.member;
       if (!member) return;
 
-      if (
-        gd.blacklist.includes(member.id) ||
-        (
-          gd.whitelist.length > 0 &&
-          !gd.whitelist.includes(member.id)
-        )
-      ) {
+      // Reject list only.
+      if (gd.blacklist.includes(member.id)) {
         await member.voice.disconnect().catch(() => {});
         return;
       }
@@ -1163,7 +1266,7 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
         await channel.delete().catch(() => {});
       });
 
-      // Send panel in voice channel chat.
+      // Send room panel.
 
       if (member.voice.channelId === channel.id) {
         await sendPanel(channel, member.id, gd).catch(error => {
@@ -1172,7 +1275,7 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
       }
     }
 
-    // DELETE EMPTY TEMP ROOM
+    // DELETE EMPTY TEMPORARY ROOM
 
     if (
       oldState.channelId &&
